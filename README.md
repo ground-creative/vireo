@@ -96,6 +96,97 @@ through `send_message`. Nothing to install on the business side.
 Same endpoint, same protocol, two different clients — that is the point of the
 split below.
 
+## Why Portico & Vireo? (vs. A2A, MCP, AID & DAWN)
+
+> **Why build and maintain an A2A gateway when Vireo already gives you the gateway?**
+>
+> One Go daemon handles discovery, manifest delivery, protocol communication,
+> session envelopes, progress, and cancellation—while a small HTTP bridge connects
+> your existing application with zero changes to your core codebase.
+
+| Dimension                              | A2A Direct Integration                          | A2A External Gateway                     | Vireo + Portico (`portico/1`)                                                              |
+| :------------------------------------- | :---------------------------------------------- | :--------------------------------------- | :----------------------------------------------------------------------------------------- |
+| **Existing application changes**       | Usually yes                                     | No                                       | **No changes to existing code; one new HTTP handler added**                       |
+| **Separate gateway**                   | No                                              | Must be assembled & deployed             | **Already exists (`vireo` daemon)**                                                        |
+| **Protocol server implementation**     | SDK integration inside app                      | SDK-based gateway service                | **Existing Go daemon**                                                                     |
+| **Backend integration**                | A2A Executor                                    | A2A Executor / adapter                   | **Small HTTP JSON webhook**                                                                |
+| **Discovery**                          | Agent Card (`/.well-known`, registry, or direct URL) | Agent Card (`/.well-known`, registry, or direct URL) | **DNS SRV (`_portico._tcp`) + digest-verified manifest**                                    |
+| **Session / task handling**            | Required in integration                         | Required in integration                  | **Daemon manages client-scoped session envelopes & lifecycle**                             |
+| **Streaming & cancellation**           | A2A streaming / task lifecycle                  | A2A streaming / task lifecycle           | **Built-in Portico progress frames & cancel**                                    |
+| **Core application migration**         | Avoidable with gateway                          | Avoidable                                | **Not required**                                                                           |
+
+Two cells need a precise reading:
+
+- **"No changes to existing code; one new HTTP handler added."** The bridge is a new
+  file *beside* your application, not a change to it: one HTTP endpoint implementing
+  the documented webhook contract ([`docs/BACKENDS.md`](docs/BACKENDS.md)). Your
+  existing routes, business logic, data model and framework are untouched.
+- **"Built-in Portico progress frames & cancel."** A2A does define streaming
+  (`SendStreamingMessage`, `SubscribeToTask` over SSE) and `CancelTask`. The
+  difference is where the work sits: with A2A those are behaviours your executor has
+  to honour; with Vireo the daemon emits `partial` frames and cancels the upstream
+  request context, and the backend only has to write progress lines alongside its
+  answer.
+
+### Five practical reasons
+
+1. **The gateway is already implemented.** A2A's SDKs provide request handlers,
+task-store interfaces and route helpers, but the executor, the backend mapping and
+the gateway integration are still yours to write and operate. With Vireo you
+deploy an already-built Go daemon and connect your backend through a small HTTP
+bridge.
+
+2. **The backend contract is minimal.** One HTTP endpoint receives
+`{agent, session_id, message}` and returns `{reply, session}` — written in whatever
+language your backend already uses. There is no SDK, no task-state machine and no
+transport code on your side.
+
+3. **DNS SRV separates discovery from website HTTP routing.** A2A supports
+well-known Agent Cards, registries and direct URLs — all of them arrive over the
+website's HTTP routing. Portico resolves `_portico._tcp.<domain>` to name a
+dedicated endpoint's host and port before any HTTP request exists, so the agent
+endpoint can live somewhere the website does not.
+
+4. **Session envelopes are built into the daemon.** Vireo provides session
+management, client-scoped session envelopes and lifecycle operations. Existing
+backends keep their own conversation history and content; the daemon holds the
+envelope — identity, metadata, turn count, summary and lifecycle.
+
+5. **Progress and cancellation are native to the wire protocol.** Backends can
+emit NDJSON progress lines and respect request cancellation without inventing
+custom task-state plumbing — the daemon maps them onto `partial` frames and
+`cancel`.
+
+### Where AID and DAWN sit
+
+**AID — Agent Identity & Discovery** publishes a DNS TXT record at
+`_agent.<domain>` carrying `p=` (protocol hint), `a=` (authentication hint) and
+optionally `k=` (an Ed25519 public key used for proof-of-key-association). It is a
+discovery and endpoint-proof layer: runtime communication, session state and task
+execution are delegated to the protocol the endpoint advertises, such as MCP or
+A2A. It does carry security functionality — the proof binds an endpoint to a key —
+and it does not define a session.
+
+**DAWN** is the IETF working group *Discovery of Agents With Names*. Its charter
+scopes it to discovery across local networks, organisations and cooperating
+parties, and explicitly places capability catalogs, all communication beyond
+initial discovery, identity management and trust management out of scope.
+
+### Fairness note
+
+> **Where A2A goes further.** Portico is smaller by design, and that cuts both
+> ways. A2A already specifies file and structured-data parts, push notifications,
+> gRPC and REST bindings, per-language SDKs, JWS-signed Agent Cards and a set of
+> enterprise authentication schemes. Portico has none of those today. The claim
+> here is about integration cost for a business exposing a conversational agent,
+> not about breadth of capability.
+
+A published reference in a manifest can point at an A2A Agent Card, an MCP server,
+an OpenAPI document or human documentation — but a reference does not make Portico
+an implementation of the referenced protocol. The long-form comparison across
+MCP, A2A, AID, DAWN, OpenAPI and `llms.txt` is in
+[`informative/COMPARISON.md`](https://github.com/ground-creative/agent-front-door-spec/blob/main/informative/COMPARISON.md).
+
 ## The problem
 
 Connecting an AI assistant to a service today usually means one of three
